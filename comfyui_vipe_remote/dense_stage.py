@@ -43,6 +43,44 @@ def read_masks(raw):
         return tuple(np.unpackbits(data[key])[:size].reshape(shape).astype(bool) for key in ('valid', 'sky', 'excluded'))
 
 
+def load_frozen_slam(work):
+    """The solve's frozen trajectory and intrinsics with its native SLAM map, as ViPE's depth processors expect them."""
+    import torch
+    from vipe.ext.lietorch import SE3
+    from vipe.slam.interface import SLAMMap, SLAMOutput
+    with np.load(work/'depth_context.npz',allow_pickle=False) as data:
+        vectors = torch.from_numpy(data['poses']).cuda()
+        intrinsic = torch.from_numpy(data['intrinsics']).cuda()
+    payload = torch.load(work/'native_slam_map.pt',map_location='cpu',weights_only=False)
+    slam_map = SLAMMap(**{k:payload[k].cuda() for k in ['dense_disp_xyz','dense_disp_rgb','dense_disp_packinfo']},dense_disp_frame_inds=payload['dense_disp_frame_inds'])
+    slam = SLAMOutput(trajectory=SE3(vectors), intrinsics=intrinsic[None], rig=SE3(torch.tensor([[0,0,0,0,0,0,1]],device='cuda',dtype=torch.float32)),slam_map=slam_map)
+    return slam, intrinsic
+
+
+def frozen_inputs(slam, intrinsic, masks):
+    """Stream step: the frozen pose and intrinsics, the solve's masks as instances (1 excluded, 2 sky), long edge <= 1280 px."""
+    import torch
+    from vipe.streams.base import StreamProcessor
+    from vipe.utils.cameras import CameraType
+    class FrozenInputs(StreamProcessor):
+        def __call__(self,index,frame):
+            frame.pose = slam.get_view_trajectory(0)[index]
+            frame.intrinsics = intrinsic.clone()
+            frame.camera_type = CameraType.PINHOLE
+            valid, sky, excluded = read_masks(masks.read(f'{index:06d}.npz'))
+            frame.mask = torch.from_numpy(valid).to(frame.device)
+            sky = torch.from_numpy(sky).to(frame.device)
+            excluded = torch.from_numpy(excluded).to(frame.device)
+            frame.instance = excluded.to(torch.uint8)
+            frame.instance[sky] = 2
+            frame.instance_phrases = {1:'excluded',2:'sky'}
+            h,w=frame.size()
+            factor=min(1.,1280/max(h,w))
+            if factor<1:frame=frame.resize((max(2,round(h*factor/2)*2),max(2,round(w*factor/2)*2)))
+            return frame
+    return FrozenInputs()
+
+
 NEAR_SKY_FACTOR = 2.5  # Ford: real sky's 5th percentile is >= 3.5x the static median; boxing's ceiling sits at ~0.9-1.0x
 
 
@@ -131,11 +169,8 @@ class SampledViewDepth:
 def run(request_path, config_path):
     import torch
     from PIL import Image
-    from vipe.ext.lietorch import SE3
-    from vipe.slam.interface import SLAMMap, SLAMOutput
     from vipe.streams.raw_mp4_stream import RawMp4Stream
-    from vipe.streams.base import ProcessedVideoStream, StreamProcessor
-    from vipe.utils.cameras import CameraType
+    from vipe.streams.base import ProcessedVideoStream
     from vipe.pipeline.processors import AdaptiveDepthProcessor
     from vipe.utils.logging import configure_logging
     started = time.monotonic()
@@ -148,12 +183,7 @@ def run(request_path, config_path):
     torch.cuda.set_per_process_memory_fraction(cfg.get('gpu_memory_fraction',.9))
     configure_logging()
     write_status(work,'running','Computing optional dense video depth',85)
-    with np.load(work/'depth_context.npz',allow_pickle=False) as data:
-        vectors = torch.from_numpy(data['poses']).cuda()
-        intrinsic = torch.from_numpy(data['intrinsics']).cuda()
-    payload = torch.load(work/'native_slam_map.pt',map_location='cpu',weights_only=False)
-    slam_map = SLAMMap(**{k:payload[k].cuda() for k in ['dense_disp_xyz','dense_disp_rgb','dense_disp_packinfo']},dense_disp_frame_inds=payload['dense_disp_frame_inds'])
-    slam = SLAMOutput(trajectory=SE3(vectors), intrinsics=intrinsic[None], rig=SE3(torch.tensor([[0,0,0,0,0,0,1]],device='cuda',dtype=torch.float32)),slam_map=slam_map)
+    slam, intrinsic = load_frozen_slam(work)
     count = manifest['selection']['count']
     with np.load(output/'camera.npz',allow_pickle=False) as data:
         exported = data['intrinsics']
@@ -162,32 +192,17 @@ def run(request_path, config_path):
     env_dir.mkdir(exist_ok=True)
     views = []
     with zipfile.ZipFile(work/'solve_masks.zip') as masks:
-        class FrozenInputs(StreamProcessor):
-            def __call__(self,index,frame):
-                frame.pose = slam.get_view_trajectory(0)[index]
-                frame.intrinsics = intrinsic.clone()
-                frame.camera_type = CameraType.PINHOLE
-                valid, sky, excluded = read_masks(masks.read(f'{index:06d}.npz'))
-                frame.mask = torch.from_numpy(valid).to(frame.device)
-                sky = torch.from_numpy(sky).to(frame.device)
-                excluded = torch.from_numpy(excluded).to(frame.device)
-                frame.instance = excluded.to(torch.uint8)
-                frame.instance[sky] = 2
-                frame.instance_phrases = {1:'excluded',2:'sky'}
-                h,w=frame.size()
-                factor=min(1.,1280/max(h,w))
-                if factor<1:frame=frame.resize((max(2,round(h*factor/2)*2),max(2,round(w*factor/2)*2)))
-                return frame
+        inputs = frozen_inputs(slam, intrinsic, masks)
         fast = request['settings'].get('dense_mode', 'fast') == 'fast'
         keep_ceilings = bool(request['settings'].get('dense_keep_ceilings', True))
         frames = RawMp4Stream(work/'plate.mp4')
         if fast:
             # Only the sampled views are kept, so depth is computed only for them: PriorDA
             # completes the projected native SLAM map (metric, in the solve's own scale).
-            stream = (FrozenInputs()(index, frame) for index, frame in enumerate(frames) if index in sampled)
+            stream = (inputs(index, frame) for index, frame in enumerate(frames) if index in sampled)
             depth = SampledViewDepth(slam)
         else:
-            stream = ProcessedVideoStream(frames, [FrozenInputs(), AdaptiveDepthProcessor(slam)])
+            stream = ProcessedVideoStream(frames, [inputs, AdaptiveDepthProcessor(slam)])
         done = 0
         for position, frame in enumerate(stream):
             index = sorted(sampled)[position] if fast else position

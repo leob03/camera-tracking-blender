@@ -1,5 +1,15 @@
 # Changes
 
+## Blender add-on 0.6.3 / ComfyUI node pack 0.5.5
+
+- **Depth guidance** (Gaussian Splat option, on by default). Before training, the worker computes the camera solve's full-video depth (the same depth as Dense environment's **Full video depth** mode) for every training image and LichtFeld uses it as a scale- and shift-invariant depth loss (`--use-depth-loss --depth-loss-mode ssi-depth`). In the November splat study this kept walls, floors and ceilings continuous from new angles (skateboard alley, boxing) and did no harm on an aerial shot (Ford).
+- Depth priors cover static pixels only: masked objects, real sky, depth edges and frame borders get no prior. Indoor ceilings that the sky detector labels as sky keep their prior when **Keep ceilings** is on (same 2.5x median-depth rule as the dense environment).
+- Adds about 1-3 minutes on the worker (Ford, 128 training images: 112 s on a Quadro RTX 5000). The splat manifest records the depth model, coverage and time under `depth_guidance`.
+- Needs the camera job's retained `plate.mp4`, `depth_context.npz` and `native_slam_map.pt` (kept by every 0.5.x solve); if they are gone, untick **Depth guidance** or resubmit the camera solve.
+- **No new model files**: it uses UniDepth (camera solve) and Video Depth Anything Small (dense environment), both already in the model manifest. Offline workers that only ever ran the sampled (fast) dense mode must still have the Video Depth Anything Small weights cached.
+- Older workers (node pack 0.5.4 and earlier) do not advertise the option; the add-on leaves it out and they train without depth guidance, as before.
+- Possible follow-up: surface-normal guidance (MoGe-2 normals, `--use-normal-loss`) would need a new model on the worker.
+
 ## ComfyUI node pack 0.5.4
 
 - Fix camera jobs failing with "Video preparation produced N-1 decoded frames" on 23.976 and 29.97 fps plates (for example 97 frames at 24000/1001, or the 137-frame 29.97 fps barnab clip). 0.5.2 fixed the same symptom at whole-number frame rates, but the MP4 edit list is also rounded at the movie timescale (1/1000 s), which still cut the last frame at fractional rates. The prepared plate is now written without an edit list; it is read frame by frame, so nothing else changes.

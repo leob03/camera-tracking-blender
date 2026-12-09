@@ -42,7 +42,7 @@ For the selected job: frames, focal length in mm at the filmback and in pixels, 
 
 ## Gaussian splats
 
-After a dense environment, the **Gaussian Splat** sub-panel trains a static splat on the worker (**Quick preview** or **Quality**). **Show / Hide Gaussian Splat** draws it in the viewport on the solve, hiding the dense environment and point cloud meanwhile; **Camera preview** and **Nearby view** play the trainer's renders; **Open in KIRI 3DGS Render** hands it to KIRI for editing and relighting. See [Gaussian splats](GAUSSIAN_SPLATS.md).
+After a dense environment, the **Gaussian Splat** sub-panel trains a static splat on the worker (**Quick preview** or **Quality**; **Depth guidance**, on by default, shapes it with the solve's full-video depth). **Show / Hide Gaussian Splat** draws it in the viewport on the solve, hiding the dense environment and point cloud meanwhile; **Camera preview** and **Nearby view** play the trainer's renders; **Open in KIRI 3DGS Render** hands it to KIRI for editing and relighting. See [Gaussian splats](GAUSSIAN_SPLATS.md).
 
 Use constant-frame-rate square-pixel movies with orientation baked into the pixels. Check initial/final lens values in the panel and full manifest text block.
 

@@ -161,8 +161,12 @@ class Client:
 
     def submit_splat(self, parent_job_id, identifier, **settings):
         identifier = str(uuid.UUID(identifier))
-        if self.capabilities().get('splat_jobs') != 'ViPESplatJob':
+        caps = self.capabilities()
+        if caps.get('splat_jobs') != 'ViPESplatJob':
             raise ValueError('This worker has no Gaussian trainer configured. Update the node pack and configure LichtFeld.')
+        # Inputs newer than the worker's node pack are left out (a 0.5.4 worker trains without depth guidance).
+        if 'splat_depth_guidance' not in caps.get('splat_inputs', []):
+            settings.pop('splat_depth_guidance', None)
         inputs = {'parent_job_id': str(uuid.UUID(parent_job_id)), 'request_id': identifier, **settings}
         workflow = {'1': {'class_type': 'ViPESplatJob', 'inputs': inputs}}
         response = self.request('POST', '/prompt', {'prompt': workflow, 'prompt_id': identifier, 'client_id': 'blender-vipe-' + identifier})

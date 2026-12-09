@@ -4,9 +4,9 @@ Blender add-on **0.6.0** and ComfyUI node pack **0.5.0** add optional Gaussian t
 
 ## Artist workflow
 
-1. Install `dist/vipe_remote-0.6.1.zip` and restart Blender. The worker also needs the updated node pack and configured trainer below.
+1. Install `dist/vipe_remote-0.6.3.zip` and restart Blender. The worker also needs the updated node pack and configured trainer below.
 2. Solve a shot with **Exclude dynamic categories** enabled. Enable **Dense environment reconstruction**, or use **Results → Add Dense Environment** after solving.
-3. Inspect the camera and dense geometry. In the **Gaussian Splat** sub-panel (below Results), choose **Quick preview** or **Quality** and click **Train Gaussian Environment**.
+3. Inspect the camera and dense geometry. In the **Gaussian Splat** sub-panel (below Results), choose **Quick preview** or **Quality**, keep **Depth guidance** on (default) and click **Train Gaussian Environment**.
 4. The progress bar follows the trainer's steps (30–85%). Follow **Open Live Log**, or the terminal used to launch Blender. Cancel and resume monitoring use the existing job controls.
 5. When complete, click **Show Gaussian Splat** to draw it under the job's **Camera Track alignment**, or open **Camera preview**, **Nearby view**, **Masks** and **Output folder**. The downloaded Gaussian asset is `splat/scene.ply` beside this extension job's `result.zip`.
 
@@ -21,6 +21,7 @@ This stage does not repeat tracking or modify the camera, markers, scene alignme
 - Every selected frame trains; none are held out. Shots longer than 400 frames are subsampled evenly. More views reduce floaters and smears; they do not slow each step.
 - Image-sequence (EXR) plates are solved from a 1280 px proxy. **Quality** uploads a second, 2048 px proxy of exactly the solved frames (content-addressed and cached like the solve proxy; about 1 MB per frame). Movie plates are already on the worker at full size, so nothing extra is uploaded. Training never upscales the decoded frames.
 - **Custom settings** exposes steps, long edge, frame step and Gaussian limit. About 250 MB of PLY per million Gaussians.
+- **Depth guidance** (node pack 0.5.5, on by default) computes the solve's full-video depth for every training image (about 1–3 min) and trains with LichtFeld's scale- and shift-invariant depth loss. It keeps walls, floors and ceilings continuous from new angles. Masked objects, real sky and depth edges get no depth prior; ceilings labelled as sky keep theirs when **Keep ceilings** is on. Older workers train without it.
 
 ## Viewing the splat in Blender
 
@@ -71,7 +72,7 @@ Gaussian training is optional. A worker without the trainer keeps tracking, witn
 | Item | What is needed |
 | --- | --- |
 | Node pack | `comfyui_vipe_remote-0.5.0` or later. **No new Python packages**: dataset preparation runs in the existing ViPE environment (NumPy, SciPy, OpenCV); the ComfyUI environment is unchanged. |
-| Models | **None.** No new weights or checkpoints. LichtFeld's optional LPIPS metric is skipped (`--no-download`). The existing camera and dense models are still needed for the parent job. |
+| Models | **None new.** Depth guidance runs the dense stage's **Full video depth** models (UniDepth and Video Depth Anything Small, both in the [model manifest](MODELS.md)); cache them even if artists only use the fast dense mode. LichtFeld's optional LPIPS metric is skipped (`--no-download`). The existing camera and dense models are still needed for the parent job. |
 | Trainer | A native **LichtFeld Studio** build for the production GPUs (below), started through a wrapper script. |
 | Worker JSON | `"lichtfeld_executable": "/opt/lichtfeld/launch.sh"`; restart ComfyUI when its queue is empty. |
 
@@ -158,7 +159,7 @@ Omitted fields take the preset's values; `splat_iterations`, `splat_max_dimensio
 2. Convert the final ViPE camera-to-world poses to COLMAP-format camera records. **COLMAP is only an interchange format here; no COLMAP camera solve runs.** Training keeps the supplied cameras fixed.
 3. Create image-loss masks from the retained TrackAnything exclusions. Dynamic exclusions are slightly dilated; sky remains eligible for appearance learning. Excluded pixels are ignored in the loss, not painted into the training image.
 4. Project dense samples into the other retained depth views. Keep samples agreeing with at least two views within 6% depth, reject sufficiently contradictory free-space samples, deduplicate spatially and cap them at 400,000, then add the post-BA native map. Occluded points behind an observed surface are not treated as free-space errors.
-5. Train LichtFeld’s MRNF strategy with those points as initialization, image masks and fixed cameras. **Depth initializes and filters the geometry; this prototype does not apply a depth loss during training.**
+5. Train LichtFeld’s MRNF strategy with those points as initialization, image masks and fixed cameras. **Depth initializes and filters the geometry.** With **Depth guidance** (node pack 0.5.5), `splat_depth.py` also writes a 16-bit depth prior per training image (`depth/<image>.png`, 0 = no prior; full-video depth, static pixels only, depth edges dropped) and LichtFeld trains with `--use-depth-loss --depth-loss-mode ssi-depth`, fitting each prior's scale and shift per frame.
 6. Export the Gaussian PLY and render two previews: the solved trajectory and the same trajectory displaced sideways by 2.5% of the median dense depth. Verify that `camera.npz` remains byte-identical, then package the outputs.
 
 Training preserves separate `fx/fy`, principal points and animated intrinsics. LichtFeld’s cinematic preview interface uses a centered camera and vertical field of view, with an integer output frame rate; previews are therefore approximate when a solve has off-center or strongly unequal intrinsics. The exact training camera records are retained in the worker dataset.
@@ -195,7 +196,7 @@ The held-out images are held out only from appearance fitting: ViPE estimated ca
 ## Next improvements to review together
 
 - Repair the late-shot wall exclusion and include moving skateboards and shadows where appropriate. Compare saved masks and previews before increasing iterations.
-- Add confidence-weighted depth supervision and stronger consistency filtering if floaters persist; avoid forcing uncertain depth onto the trainer.
+- Depth guidance is in (0.5.5). Next: surface-normal guidance (MoGe-2 normals, a new model) and stronger consistency filtering if floaters persist; avoid forcing uncertain depth onto the trainer.
 - Add lens undistortion, more careful exposure handling and representative keyframe selection.
 - Run a controlled comparison using the same images, masks, renderer and budget with ViPE versus alternative camera/point initialization.
 - Render the splat through the solved camera for compositing (the viewport viewer does not appear in F12 renders).
