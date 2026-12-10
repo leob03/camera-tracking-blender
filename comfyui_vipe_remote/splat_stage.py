@@ -25,6 +25,7 @@ LIMITS = {
     "splat_frame_step": (1, 20),
     "splat_max_gaussians": (50000, 6000000),
 }
+DEPTH_INPUTS = ("plate.mp4", "depth_context.npz", "native_slam_map.pt", "solve_masks.zip")  # retained by the camera solve
 SCHEDULE_ITERATIONS = 30000  # LichtFeld's MRNF schedule is defined for 30k steps; --steps-scaler shrinks all of it
 TRAINING_STEP = re.compile(rb"(\d+)/(\d+) \| Loss")  # LichtFeld's progress bar: "... 1200/10000 | Loss: 0.04 | Splats: ..."
 
@@ -39,11 +40,18 @@ def settings_checked(settings):
         if type(v) is not int or not LIMITS[key][0] <= v <= LIMITS[key][1]:
             raise ValueError("Invalid " + key)
         result[key] = v
+    # Depth guidance (node pack 0.5.5): off unless asked for, so a request from an older add-on trains as before.
+    depth = settings.get("splat_depth_guidance", False)
+    if type(depth) is not bool:
+        raise ValueError("Invalid splat_depth_guidance")
+    result["splat_depth_guidance"] = depth
     return result
 
 
 def trainer_command(executable, dataset, run, settings):
     s = settings_checked(settings)
+    # Scale-and-shift-invariant depth loss on DATASET/depth/*.png (splat_depth.py); 0 pixels carry no prior.
+    depth = ["--use-depth-loss", "--depth-loss-mode", "ssi-depth"] if s["splat_depth_guidance"] else []
     return [
         str(executable),
         "--headless",
@@ -80,6 +88,7 @@ def trainer_command(executable, dataset, run, settings):
         "ply",
         "--output-name",
         "scene",
+        *depth,
     ]
 
 
@@ -88,7 +97,8 @@ def scratch_bytes(settings):
     ply = settings["splat_max_gaussians"] * 248  # 62 float properties per Gaussian
     long_edge = settings["splat_max_dimension"]
     views = 400 // settings["splat_frame_step"] + 1
-    return 1024**3 + views * long_edge * long_edge * 0.56 * 0.4 + 4 * ply
+    depth = views * long_edge * long_edge * 0.56 * 2 if settings.get("splat_depth_guidance") else 0  # 16-bit PNG priors
+    return 1024**3 + views * long_edge * long_edge * 0.56 * 0.4 + depth + 4 * ply
 
 
 def run_trainer(command, cwd, env, on_step):
@@ -117,6 +127,13 @@ def run(request_path, config_path):
         raise ValueError(
             "Configure lichtfeld_executable on the worker before training splats."
         )
+    if s["splat_depth_guidance"]:
+        missing = [name for name in DEPTH_INPUTS if not (work / name).is_file()]
+        if missing:
+            raise ValueError(
+                "Depth guidance needs the camera solve's retained files (" + ", ".join(missing)
+                + "). Untick Depth guidance, or resubmit the camera solve and add Dense Environment again."
+            )
     needed = scratch_bytes(s)
     if shutil.disk_usage(work).free < needed:
         raise RuntimeError(
@@ -140,6 +157,14 @@ def run(request_path, config_path):
         progress=lambda msg: print("[ViPE splat] " + msg, flush=True),
         training_source=training,
     )
+    depth = None
+    if s["splat_depth_guidance"]:
+        write_status(work, "running", "Computing depth guidance", 12)
+        flags = [] if request["settings"].get("dense_keep_ceilings", True) else ["--no-keep-ceilings"]
+        # Its own process: the depth models release the GPU before LichtFeld starts.
+        subprocess.run([sys.executable, str(Path(__file__).with_name("splat_depth.py")), "--work", str(work),
+                        "--dataset", str(dataset), *flags], check=True)
+        depth = json.loads((dataset / "depth.json").read_text())["summary"]
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
@@ -226,7 +251,10 @@ def run(request_path, config_path):
         training_plate=report["training_plate"],
         views=report["count"],
         training_size=[report["width"], report["height"]],
-        note="Static scene appearance. Moving subjects are ignored. Depth initializes geometry; no depth loss or camera refinement.",
+        depth_guidance=depth,
+        note="Static scene appearance. Moving subjects are ignored. Depth initializes geometry"
+        + ("; the solve's full-video depth also guides training (scale-invariant depth loss)" if depth else "; no depth loss")
+        + "; no camera refinement.",
     )
     for name in [
         "scene.ply",

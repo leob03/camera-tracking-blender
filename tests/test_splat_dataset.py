@@ -21,6 +21,7 @@ from splat_dataset import (
     training_size,
 )
 from splat_stage import run_trainer, scratch_bytes, settings_checked, trainer_command
+from splat_depth import depth_prior
 
 
 class SplatDatasetTests(unittest.TestCase):
@@ -149,6 +150,48 @@ class SplatDatasetTests(unittest.TestCase):
         self.assertEqual(training_size((4608, 3164), (1280, 878), 2048), [1280, 878])
         self.assertEqual(training_size((4096, 2160), (4096, 2160), 2048), [2048, 1080])
 
+
+    def test_depth_guidance_setting_and_trainer_flags(self):
+        self.assertIs(settings_checked({})["splat_depth_guidance"], False)  # requests from older add-ons train as before
+        self.assertIs(settings_checked({"splat_depth_guidance": True})["splat_depth_guidance"], True)
+        for value in (1, "true", None):
+            with self.assertRaises(ValueError):
+                settings_checked({"splat_depth_guidance": value})
+        plain = trainer_command("/opt/trainer", "data", "output", {})
+        self.assertNotIn("--use-depth-loss", plain)
+        guided = trainer_command("/opt/trainer", "data", "output", {"splat_depth_guidance": True})
+        self.assertIn("--use-depth-loss", guided)
+        self.assertEqual(guided[guided.index("--depth-loss-mode") + 1], "ssi-depth")
+        self.assertNotIn("--use-normal-loss", guided)
+        q = settings_checked({"splat_preset": "quality"})
+        self.assertGreater(scratch_bytes({**q, "splat_depth_guidance": True}), scratch_bytes(q))
+
+    def test_depth_prior_keeps_static_ceilings_and_drops_sky_edges_and_masks(self):
+        h, w = 60, 80
+        depth = np.full((h, w), 4.0, np.float32)
+        depth[:10] = 5.0                     # ceiling: labelled sky, near the room's depth
+        depth[:, 70:] = 400.0                # real sky behind a window: far
+        depth[30:40, 30:40] = 2.0            # a box in front of the wall: depth edges around it
+        depth[50, 6] = np.nan                # (even coordinates survive the 2x downsample below)
+        sky = np.zeros((h, w), bool)
+        sky[:10] = True
+        sky[:, 70:] = True
+        train = np.ones((h, w), bool)
+        train[45:, 50:60] = False            # a masked moving person
+        png, stats = depth_prior(depth[::2, ::2], train, sky[::2, ::2])  # depth and sky at a lower resolution, as from ViPE
+        self.assertEqual(png.dtype, np.uint16)
+        self.assertEqual(png.shape, (h, w))
+        self.assertTrue((png[2:8, 5:60] > 0).all())        # ceiling kept
+        self.assertTrue((png[:, 72:] == 0).all())          # far sky: no prior
+        self.assertTrue((png[47:, 52:58] == 0).all())      # masked pixels: no prior
+        self.assertEqual(png[50, 6], 0)                    # non-finite depth
+        self.assertTrue((png[29:31, 29:41] == 0).any())    # depth edge band left out
+        self.assertTrue((png[33:37, 33:37] > 0).all())     # the box's inside is kept
+        wall, box = int(png[20, 20]), int(png[35, 35])
+        self.assertAlmostEqual(box / wall, 0.5, places=2)  # values keep the depth's shape (scale fitted per frame)
+        self.assertGreater(stats["sky_kept"], 0)
+        plain, _ = depth_prior(depth[::2, ::2], train, sky[::2, ::2], keep_ceilings=False)
+        self.assertTrue((plain[:10] == 0).all())           # without Keep ceilings every sky pixel is left out
 
 if __name__ == "__main__":
     unittest.main()

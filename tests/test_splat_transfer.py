@@ -34,6 +34,13 @@ class TransferTests(unittest.TestCase):
         client.capabilities = lambda: {}
         with self.assertRaisesRegex(ValueError, "no Gaussian trainer"):
             client.submit_splat(parent, identifier)
+        # Depth guidance only goes to workers that declare it (node pack 0.5.5+).
+        client.capabilities = lambda: dict(splat_jobs="ViPESplatJob")
+        old = client.submit_splat(parent, identifier, splat_depth_guidance=True)
+        self.assertNotIn("splat_depth_guidance", old["1"]["inputs"])
+        client.capabilities = lambda: dict(splat_jobs="ViPESplatJob", splat_inputs=["splat_depth_guidance"])
+        new = client.submit_splat(parent, identifier, splat_depth_guidance=True)
+        self.assertIs(new["1"]["inputs"]["splat_depth_guidance"], True)
 
     def test_materialize_checks_hash_and_cleans_partial_file(self):
         raw = b"Gaussian output fixture"

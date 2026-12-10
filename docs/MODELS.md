@@ -10,7 +10,7 @@ Use the [machine-readable manifest](../provenance/model-manifest.json) for exact
 | Above + review crosses (current defaults) | 3.204 |
 | Above + dense environment (all features) | 4.040 |
 
-Optional Gaussian splat training adds **no model files**; it needs the native LichtFeld trainer described in [Gaussian splats](GAUSSIAN_SPLATS.md#worker-setup-and-production-deployment).
+Optional Gaussian splat training adds **no model files**: its **Depth guidance** reuses UniDepth and Video Depth Anything Small from the list below. It needs the native LichtFeld trainer described in [Gaussian splats](GAUSSIAN_SPLATS.md#worker-setup-and-production-deployment).
 
 ## Downloads by stage
 

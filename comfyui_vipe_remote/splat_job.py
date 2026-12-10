@@ -20,6 +20,8 @@ class ViPESplatJob:
                 "splat_max_dimension": ("INT", {"default": 1536, "min": 256, "max": 4096}),
                 "splat_frame_step": ("INT", {"default": 1, "min": 1, "max": 20}),
                 "splat_max_gaussians": ("INT", {"default": 1000000, "min": 50000, "max": 6000000}),
+                # Depth guidance (0.5.5): the solve's full-video depth as a training prior (splat_depth.py).
+                "splat_depth_guidance": ("BOOLEAN", {"default": False}),
                 # Optional higher-resolution plate of exactly the solved frames (EXR jobs upload a 1280 px solve proxy).
                 "splat_training_video": ("STRING", {"default": ""}),
                 "splat_training_sha256": ("STRING", {"default": ""}),
@@ -111,6 +113,10 @@ class ViPESplatJob:
         manifest["version"] = 3
         (output / "result.json").write_text(json.dumps(manifest, indent=2))
         link_or_copy(masks, work / "solve_masks.zip")
+        # Depth guidance re-runs the dense stage's video depth: it needs the rest of the solve kept beside the masks.
+        for name in ("plate.mp4", "depth_context.npz", "native_slam_map.pt"):
+            if (masks.parent / name).is_file():
+                link_or_copy(masks.parent / name, work / name)
         training = {}
         if splat_training_video.strip():
             video = resolve_video(splat_training_video)

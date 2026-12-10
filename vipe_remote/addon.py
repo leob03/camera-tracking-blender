@@ -126,6 +126,7 @@ class ViPERemoteProperties(bpy.types.PropertyGroup):
     splat_preset: EnumProperty(name="Splat quality", items=[
         ('quick', "Quick preview", "About 5 minutes on a 16 GB GPU: 10k steps, 1536 px from the uploaded solve plate, up to 1M Gaussians"),
         ('quality', "Quality", "About 30-35 minutes for 300 frames: full 30k-step schedule, 2048 px (EXR plates upload a 2048 px training plate), up to 3M Gaussians")], default='quick')
+    splat_depth_guidance: BoolProperty(name="Depth guidance", default=True, description="Guide the splat's shape with the camera solve's full-video depth: walls, floors and ceilings stay continuous when seen from new angles. Adds about 1-3 minutes on the worker; needs node pack 0.5.5 (older workers train without it)")
     splat_custom: BoolProperty(name="Custom settings", default=False, description="Override the preset's training settings")
     splat_iterations: IntProperty(name="Training steps", default=30000, min=100, max=60000, description="The whole training schedule is scaled to this length")
     splat_max_dimension: IntProperty(name="Training long edge", default=2048, min=256, max=4096, description="Pixels; larger images need more GPU memory and, for EXR plates, a larger upload")
@@ -670,7 +671,8 @@ SPLAT_KEYS = ('splat_iterations', 'splat_max_dimension', 'splat_frame_step', 'sp
 
 def _splat_settings(props):
     """The preset, plus explicit values only when the artist overrides it (the worker owns the preset values)."""
-    return {'splat_preset': props.splat_preset, **({key: getattr(props, key) for key in SPLAT_KEYS} if props.splat_custom else {})}
+    return {'splat_preset': props.splat_preset, 'splat_depth_guidance': props.splat_depth_guidance,
+            **({key: getattr(props, key) for key in SPLAT_KEYS} if props.splat_custom else {})}
 
 
 def _training_long_edge(props):
@@ -1468,6 +1470,7 @@ class VIPE_PT_splat(_SubPanel, bpy.types.Panel):
         width = _wrap_width(context)
         collection = job_collection(context)
         layout.prop(props, 'splat_preset', text='')
+        layout.prop(props, 'splat_depth_guidance')
         layout.prop(props, 'splat_custom')
         if props.splat_custom:
             for key in SPLAT_KEYS:
